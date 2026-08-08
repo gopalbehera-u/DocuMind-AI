@@ -5,7 +5,7 @@ from utils.pdf_loader import extract_text_from_pdf
 from utils.ocr import extract_text_from_image
 from utils.cleaner import clean_text
 from utils.summarizer import generate_summary, ask_document
-from utils.rag import store_document, search_document
+from utils.rag import store_document, search_document, remove_document, clear_all_documents
 from utils.extractor import extract_information
 
 # --------------------------------------------------
@@ -34,7 +34,7 @@ with st.sidebar:
 
     st.markdown("---")
 
-    st.info("Upload a document to begin.")
+    st.info("Upload one or more documents to begin.")
 
     st.markdown("---")
 
@@ -47,7 +47,7 @@ with st.sidebar:
 
     • AI Summary
 
-    • Document Chat (RAG)
+    • Multi-Document Chat (RAG)
 
     • Information Extraction
     """)
@@ -64,11 +64,14 @@ os.makedirs(EXTRACT_DIR, exist_ok=True)
 # --------------------------------------------------
 # Session State
 # --------------------------------------------------
-if "summary" not in st.session_state:
-    st.session_state.summary = ""
+if "summaries" not in st.session_state:
+    st.session_state.summaries = {}          # {filename: summary_text}
 
-if "indexed_file" not in st.session_state:
-    st.session_state.indexed_file = ""
+if "extracted_texts" not in st.session_state:
+    st.session_state.extracted_texts = {}    # {filename: extracted_text}
+
+if "indexed_files" not in st.session_state:
+    st.session_state.indexed_files = set()   # filenames already stored in ChromaDB
 
 if "messages" not in st.session_state:
     st.session_state.messages = []
@@ -80,98 +83,77 @@ st.title("📄 DocuMind AI")
 st.subheader("Intelligent Document Assistant")
 
 st.write(
-    "Upload PDFs or images to extract text, summarize, and ask questions about your documents."
+    "Upload one or more PDFs or images to extract text, summarize, "
+    "and chat across all of your documents at once."
 )
 
 st.divider()
 
 # --------------------------------------------------
-# File Upload
+# File Upload (multiple files)
 # --------------------------------------------------
-uploaded_file = st.file_uploader(
-    "Upload PDF or Image",
-    type=["pdf", "png", "jpg", "jpeg"]
+uploaded_files = st.file_uploader(
+    "Upload PDF or Image files",
+    type=["pdf", "png", "jpg", "jpeg"],
+    accept_multiple_files=True
 )
 
+col_a, col_b = st.columns([1, 5])
+with col_a:
+    if st.button("🗑️ Clear all documents"):
+        clear_all_documents()
+        st.session_state.summaries = {}
+        st.session_state.extracted_texts = {}
+        st.session_state.indexed_files = set()
+        st.session_state.messages = []
+        st.rerun()
+
 # --------------------------------------------------
-# Process Document
+# Process Documents
 # --------------------------------------------------
-if uploaded_file is not None:
+if uploaded_files:
 
     progress = st.progress(0)
+    total = len(uploaded_files)
 
-    # Save File
-    file_path = os.path.join(
-        UPLOAD_DIR,
-        uploaded_file.name
-    )
+    for idx, uploaded_file in enumerate(uploaded_files):
 
-    if not os.path.exists(file_path):
-        with open(file_path, "wb") as f:
-            f.write(uploaded_file.getbuffer())
+        # Save File
+        file_path = os.path.join(UPLOAD_DIR, uploaded_file.name)
 
-    progress.progress(15)
+        if not os.path.exists(file_path):
+            with open(file_path, "wb") as f:
+                f.write(uploaded_file.getbuffer())
 
-    st.success("✅ File uploaded successfully!")
+        # Only extract + index a file once
+        if uploaded_file.name not in st.session_state.indexed_files:
 
-    # -----------------------------
-    # File Details
-    # -----------------------------
-    st.subheader("📁 File Details")
+            extension = uploaded_file.name.split(".")[-1].lower()
 
-    c1, c2, c3 = st.columns(3)
+            if extension == "pdf":
+                extracted_text = extract_text_from_pdf(file_path)
+            else:
+                extracted_text = extract_text_from_image(file_path)
 
-    c1.metric("Filename", uploaded_file.name)
-    c2.metric("Type", uploaded_file.type)
-    c3.metric("Size", f"{uploaded_file.size/1024:.2f} KB")
+            extracted_text = clean_text(extracted_text)
 
-    # -----------------------------
-    # OCR
-    # -----------------------------
-    extension = uploaded_file.name.split(".")[-1].lower()
+            st.session_state.extracted_texts[uploaded_file.name] = extracted_text
 
-    if extension == "pdf":
-        extracted_text = extract_text_from_pdf(file_path)
+            with st.spinner(f"Indexing {uploaded_file.name}..."):
+                store_document(extracted_text, source=uploaded_file.name)
 
-    else:
-        extracted_text = extract_text_from_image(file_path)
+            st.session_state.indexed_files.add(uploaded_file.name)
 
-    progress.progress(40)
+            # Save extracted text to disk
+            text_path = os.path.join(EXTRACT_DIR, uploaded_file.name + ".txt")
+            with open(text_path, "w", encoding="utf-8") as f:
+                f.write(extracted_text)
 
-    # -----------------------------
-    # Clean Text
-    # -----------------------------
-    extracted_text = clean_text(extracted_text)
+        progress.progress(int(((idx + 1) / total) * 100))
 
-    progress.progress(55)
+    st.success(f"✅ {total} file(s) uploaded and indexed successfully!")
 
-    # -----------------------------
-    # Store Embeddings (Only Once)
-    # -----------------------------
-    if st.session_state.indexed_file != uploaded_file.name:
-
-        with st.spinner("Indexing document..."):
-
-            store_document(extracted_text)
-
-        st.session_state.indexed_file = uploaded_file.name
-        st.session_state.summary = ""
-        st.session_state.messages = []
-
-    progress.progress(75)
-
-    # -----------------------------
-    # Save Extracted Text
-    # -----------------------------
-    text_path = os.path.join(
-        EXTRACT_DIR,
-        uploaded_file.name + ".txt"
-    )
-
-    with open(text_path, "w", encoding="utf-8") as f:
-        f.write(extracted_text)
-
-    progress.progress(90)
+    all_filenames = list(st.session_state.extracted_texts.keys())
 
     # --------------------------------------------------
     # Tabs
@@ -184,118 +166,142 @@ if uploaded_file is not None:
     ])
 
     # ==================================================
-    # TAB 1
+    # TAB 1 - Extracted Text (per document)
     # ==================================================
     with tab1:
 
+        selected_doc = st.selectbox(
+            "Select a document",
+            all_filenames,
+            key="extract_select"
+        )
+
+        doc_text = st.session_state.extracted_texts[selected_doc]
+
         st.text_area(
             "Extracted Text",
-            extracted_text,
+            doc_text,
             height=450
         )
 
         st.download_button(
             "⬇ Download Extracted Text",
-            extracted_text,
-            file_name="document.txt",
+            doc_text,
+            file_name=f"{selected_doc}.txt",
             mime="text/plain"
         )
 
     # ==================================================
-    # TAB 2
+    # TAB 2 - AI Summary (per document)
     # ==================================================
     with tab2:
+
+        summary_doc = st.selectbox(
+            "Select a document",
+            all_filenames,
+            key="summary_select"
+        )
 
         if st.button("📝 Generate AI Summary"):
 
             with st.spinner("Generating Summary..."):
+                st.session_state.summaries[summary_doc] = generate_summary(
+                    st.session_state.extracted_texts[summary_doc]
+                )
 
-                st.session_state.summary = generate_summary(extracted_text)
+        if st.session_state.summaries.get(summary_doc):
 
-        if st.session_state.summary:
-
-            st.markdown(st.session_state.summary)
+            st.markdown(st.session_state.summaries[summary_doc])
 
             st.download_button(
                 "⬇ Download Summary",
-                st.session_state.summary,
-                file_name="summary.txt",
+                st.session_state.summaries[summary_doc],
+                file_name=f"{summary_doc}_summary.txt",
                 mime="text/plain"
             )
 
     # ==================================================
-    # TAB 3
+    # TAB 3 - Multi-Document Chat
     # ==================================================
     with tab3:
 
-        for message in st.session_state.messages:
+        search_scope = st.multiselect(
+            "Search within (leave empty to search all documents)",
+            all_filenames,
+            default=[]
+        )
 
+        for message in st.session_state.messages:
             with st.chat_message(message["role"]):
                 st.markdown(message["content"])
 
         question = st.text_input(
-            "Ask anything about this document",
+            "Ask anything about your document(s)",
             key="question_input"
         )
 
-        if st.button("Ask", key="ask_button"):
+        if st.button("Ask", key="ask_button") and question:
 
             with st.spinner("Searching..."):
 
-                chunks = search_document(question)
+                results = search_document(
+                    question,
+                    sources=search_scope if search_scope else None
+                )
 
-                context = "\n\n".join(chunks)
+                context = "\n\n".join(
+                    f"[Source: {r['source']}]\n{r['text']}" for r in results
+                )
 
-                answer = ask_document(
-                    context,
-                    question
+                answer = ask_document(context, question)
+
+                sources_used = sorted({r["source"] for r in results})
+
+            st.session_state.messages.append(
+                {"role": "user", "content": question}
+            )
+
+            answer_with_sources = answer
+            if sources_used:
+                answer_with_sources += (
+                    "\n\n*Sources: " + ", ".join(sources_used) + "*"
                 )
 
             st.session_state.messages.append(
-                {
-                    "role": "user",
-                    "content": question
-                }
-            )
-
-            st.session_state.messages.append(
-                {
-                    "role": "assistant",
-                    "content": answer
-                }
+                {"role": "assistant", "content": answer_with_sources}
             )
 
             st.rerun()
 
     # ==================================================
-    # TAB 4
+    # TAB 4 - Information Extraction (per document)
     # ==================================================
     with tab4:
 
-        info = extract_information(extracted_text)
+        info_doc = st.selectbox(
+            "Select a document",
+            all_filenames,
+            key="info_select"
+        )
+
+        info = extract_information(st.session_state.extracted_texts[info_doc])
 
         st.json(info)
 
     # --------------------------------------------------
-    # Statistics
+    # Statistics (combined across all documents)
     # --------------------------------------------------
     st.divider()
 
     st.subheader("📊 Document Statistics")
 
-    s1, s2 = st.columns(2)
+    combined_text = "\n".join(st.session_state.extracted_texts.values())
 
-    s1.metric(
-        "Words",
-        len(extracted_text.split())
-    )
+    s1, s2, s3 = st.columns(3)
 
-    s2.metric(
-        "Characters",
-        len(extracted_text)
-    )
-
-    progress.progress(100)
+    s1.metric("Documents", len(all_filenames))
+    s2.metric("Total Words", len(combined_text.split()))
+    s3.metric("Total Characters", len(combined_text))
 
 # --------------------------------------------------
 # Footer
