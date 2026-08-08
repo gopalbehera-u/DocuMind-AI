@@ -3,6 +3,7 @@ opencv-python
 easyocr
 Pillow
 PyMuPDF
+pdf2image
 langchain
 chromadb
 sentence-transformers
