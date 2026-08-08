@@ -1,0 +1,26 @@
+# Virtual Environment
+.venv/
+
+# Environment Variables
+.env
+
+# Python
+__pycache__/
+*.pyc
+
+# Streamlit
+.streamlit/secrets.toml
+
+# Uploaded Files
+data/uploads/*
+data/extracted/*
+
+# ChromaDB
+chroma/
+
+# VS Code
+.vscode/
+
+# OS Files
+.DS_Store
+Thumbs.db
