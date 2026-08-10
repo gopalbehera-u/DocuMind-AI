@@ -1,5 +1,7 @@
 import os
+import time
 import google.generativeai as genai
+from google.api_core.exceptions import DeadlineExceeded, ResourceExhausted
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -9,7 +11,7 @@ genai.configure(api_key=os.getenv("GEMINI_API_KEY"))
 model = genai.GenerativeModel("gemini-3.5-flash")
 
 
-def generate_summary(text):
+def generate_summary(text, retries=2):
 
     prompt = f"""
     You are an AI document assistant.
@@ -20,12 +22,24 @@ def generate_summary(text):
     {text}
     """
 
-    response = model.generate_content(prompt)
+    for attempt in range(retries + 1):
+        try:
+            response = model.generate_content(
+                prompt,
+                request_options={"timeout": 60}
+            )
+            return response.text
 
-    return response.text
+        except DeadlineExceeded:
+            if attempt == retries:
+                return "⚠️ The AI is taking too long to respond. Please try again."
+            time.sleep(2)
+
+        except ResourceExhausted:
+            return "⚠️ AI usage limit reached. Please wait a moment and try again."
 
 
-def ask_document(context, question):
+def ask_document(context, question, retries=2):
 
     prompt = f"""
 You are an AI document assistant.
@@ -42,6 +56,18 @@ Question:
 {question}
 """
 
-    response = model.generate_content(prompt)
+    for attempt in range(retries + 1):
+        try:
+            response = model.generate_content(
+                prompt,
+                request_options={"timeout": 60}
+            )
+            return response.text
 
-    return response.text
+        except DeadlineExceeded:
+            if attempt == retries:
+                return "⚠️ The AI is taking too long to respond. Please try again."
+            time.sleep(2)
+
+        except ResourceExhausted:
+            return "⚠️ AI usage limit reached. Please wait a moment and try again."
